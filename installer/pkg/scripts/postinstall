@@ -1,0 +1,66 @@
+#!/bin/zsh
+# postinstall for the TahoeGlass27 package (root).
+# The payload puts every replaceable file in /Library/TahoeGlass27/.payload; here each file is moved into place with mv
+# (atomic rename on the same volume: WindowServer and apps mapping the old copy keep the old inode). WindowServer is not
+# restarted: the first install asks for a restart and the daemon handles the rest.
+set -eu
+T=${3%/}                      # target volume ("" for the startup disk)
+G=$T/Library/TahoeGlass27
+src=$G/.payload
+
+mkdir -p $G/app
+# .metal before metallib: GGGlass only uses gg27.metallib when it is not older than gg27.metal.
+for f in GGGlass.dylib gg27.metal ggd app/GGAppLoader.dylib app/GGApp.dylib app/GGLegibility.dylib; do
+    mv -f $src/$f $G/$f
+done
+if [[ -f $src/gg27.metallib ]]; then
+    mv -f $src/gg27.metallib $G/gg27.metallib
+    touch $G/gg27.metallib
+else
+    rm -f $G/gg27.metallib
+fi
+# Resources (Settings preview assets) are optional: packages built without them keep whatever is already installed.
+if [[ -d $src/app/Resources ]]; then
+    rm -rf $G/app/.Resources.old
+    [[ -d $G/app/Resources ]] && mv $G/app/Resources $G/app/.Resources.old
+    mv $src/app/Resources $G/app/Resources
+    rm -rf $G/app/.Resources.old
+fi
+rm -rf $src
+
+[[ $(id -u) == 0 ]] && chown -R root:wheel $G   # the test (installer/tests/postinstall.sh) does not run as root
+chmod 755 $G $G/app $G/GGGlass.dylib $G/ggd $G/app/*.dylib
+chmod 644 $G/gg27.metal
+[[ ! -f $G/gg27.metallib ]] || chmod 644 $G/gg27.metallib
+[[ ! -d $G/app/Resources ]] || chmod -R u=rwX,go=rX $G/app/Resources
+
+# Reinstall before the restart that finishes a previous uninstall: cancel the scheduled cleanup and the kill-switch it created.
+if [[ -f $T/Library/LaunchDaemons/com.tahoeglass27.cleanup.plist ]]; then
+    rm -f $T/Library/LaunchDaemons/com.tahoeglass27.cleanup.plist $T/Users/Shared/TahoeGlass27/disable
+fi
+
+# /Users/Shared/TahoeGlass27: settings and kill-switch (ggglass writes settings.plist, the GGGlass crash guard creates disable).
+# /Library/Logs/WindowServer/TahoeGlass27: the only place the WindowServer sandbox allows for logs and boots.plist.
+mkdir -p $T/Users/Shared/TahoeGlass27 $T/Library/Logs/WindowServer/TahoeGlass27 $T/Library/Logs/TahoeGlass27
+chmod 777 $T/Users/Shared/TahoeGlass27 $T/Library/Logs/WindowServer/TahoeGlass27
+
+# On fresh install, enable coordinatedGlass so the System Settings Liquid Glass slider works out of the box.
+if [[ ! -f $T/Users/Shared/TahoeGlass27/settings.plist ]]; then
+    cat > $T/Users/Shared/TahoeGlass27/settings.plist <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>coordinatedGlass</key>
+	<true/>
+</dict>
+</plist>
+EOF
+    chmod 644 $T/Users/Shared/TahoeGlass27/settings.plist
+fi
+
+if [[ -z $T ]]; then
+    /bin/launchctl bootout system/com.tahoeglass27.daemon 2>/dev/null || true
+    /bin/launchctl bootstrap system /Library/LaunchDaemons/com.tahoeglass27.daemon.plist
+fi
+exit 0
